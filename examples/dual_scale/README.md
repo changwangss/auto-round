@@ -2,18 +2,32 @@
 
 [中文报告](README_CN.md) · [Results](ablation.csv) · [Step metrics](steps.csv) · [Block metrics](blocks.csv)
 
-**Keeping the high-noise expert in BF16 preserved the original composition best in both tests.**
-Dual-scale MXFP4 reduced weight error by about 19%, yet its video matched BF16 more closely on only one of the two prompts.
-
 ## 1. What we tested
+
+### First, measure weight reconstruction error
+
+We started with the [first attention query projection](results.csv) in [Wan2.2-T2V-A14B](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers).
+MXFP4 shares one E8M0 scale per 32 E2M1 weights. Dual 128 adds one FP32 scale per 128 weights along K.
+Both methods search the E8M0 exponents.
+
+The single-layer improvement led us to check [all 400 Linear layers in each expert](wan_results.csv).
+Weight NMSE divides the sum of squared reconstruction errors by the sum of squared original BF16 weights. Lower is better.
+
+| Scope | MXFP4 NMSE | Dual 128 NMSE | Relative reduction |
+|---|---:|---:|---:|
+| High-noise block 0 · `attn1.to_q` | 0.011964 | 0.009765 | **18.4%** |
+| High-noise expert · 400 layers | 0.012449 | 0.010103 | **18.9%** |
+| Low-noise expert · 400 layers | 0.012245 | 0.009945 | **18.8%** |
+
+### Then, compare generated videos
+
+**With weight error down about 19% in both experts, would the videos also match BF16 more closely?**
+We tested BF16, MXFP4 and Dual 128 on the garden cat, then repeated the comparison on the boxing cats.
+Each case used identical initial noise and text embeddings across runs, with BF16 compute on B200.
 
 [![Garden cat · BF16, MXFP4 and Dual Scale 128 from left to right](media/garden-three.webp)](media/garden-three.mp4)
 
 **Garden cat · BF16, MXFP4 and Dual Scale 128 from left to right** · [Watch MP4 · 16 fps](media/garden-three.mp4)
-
-We quantized 400 Linear layers per expert in [Wan2.2-T2V-A14B](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers).
-MXFP4 shares one E8M0 scale per 32 E2M1 weights. **Dual** adds one FP32 scale per 128 weights along K.
-Both used exponent search and BF16 compute on B200. Each case reused the same initial noise and text embeddings across runs.
 
 | Case | Resolution | Frames | High / low noise steps |
 |---|---|---:|---:|
@@ -43,8 +57,7 @@ Both used seed 42, guidance 4/3 and 16 fps. PSNR measures pixel agreement with e
 
 ## 3. Why did lower weight error sometimes give lower PSNR?
 
-From B to C, [weight NMSE](wan_results.csv) fell 18.9% for the high-noise expert and 18.8% for the low-noise expert.
-Garden PSNR still fell by 2.23 dB. At frame 17 the cat faces away in A and B but toward the camera in C.
+Switching from MXFP4 (B) to Dual 128 (C) lowered garden PSNR from 15.62 to 13.39 dB. At frame 17 the cat faces away in A and B but toward the camera in C.
 That change moves many pixels even when the fur remains sharp.
 
 ![Garden frame 17. The cat faces the camera in C and E.](media/garden-frame.png)
