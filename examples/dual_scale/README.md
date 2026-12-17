@@ -81,6 +81,8 @@ For these two prompts, **D was the closest quantized configuration to BF16**.
 If both experts must use FP4, evaluate early denoising steps alongside average weight error.
 One seed per prompt cannot establish a perceptual quality ranking or native FP4 speed.
 
+[Follow-up experiment · High-noise calibration and 50 vs 200 iterations](EARLY.md)
+
 <details>
 <summary>Reproduction and metric definitions</summary>
 
