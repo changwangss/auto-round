@@ -7,6 +7,10 @@ Dual-scale MXFP4 reduced weight error by about 19%, yet its video matched BF16 m
 
 ## 1. What we tested
 
+[![Garden cat · BF16, MXFP4 and Dual Scale 128 from left to right](media/garden-three.webp)](media/garden-three.mp4)
+
+**Garden cat · BF16, MXFP4 and Dual Scale 128 from left to right** · [Watch MP4 · 16 fps](media/garden-three.mp4)
+
 We quantized 400 Linear layers per expert in [Wan2.2-T2V-A14B](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers).
 MXFP4 shares one E8M0 scale per 32 E2M1 weights. **Dual** adds one FP32 scale per 128 weights along K.
 Both used exponent search and BF16 compute on B200. Each case reused the same initial noise and text embeddings across runs.

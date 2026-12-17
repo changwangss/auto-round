@@ -7,6 +7,10 @@
 
 ## 1. 跑了什么
 
+[![花园猫 · 从左到右为 BF16、MXFP4、Dual Scale 128](media/garden-three.webp)](media/garden-three.mp4)
+
+**花园猫 · 从左到右为 BF16、MXFP4、Dual Scale 128** · [观看 MP4 · 16 fps](media/garden-three.mp4)
+
 在 [Wan2.2-T2V-A14B](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers) 上，每个专家量化 400 个 Linear 层。
 普通 MXFP4 每 32 个 E2M1 权重共享一个 E8M0 scale。**Dual** 沿 K 维每 128 个权重再共享一个 FP32 scale。
 两种方法都搜索 E8M0 指数，在 B200 上用 BF16 计算。每组实验共享初始噪声和文本嵌入。
