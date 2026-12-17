@@ -1,6 +1,8 @@
 """Wan high-noise calibration with dual-scale E2M1 rounding and AutoRound SignSGD."""
 
 import argparse
+import csv
+import hashlib
 import json
 import random
 import re
@@ -91,7 +93,9 @@ def collect(pipe, job, prompts=PROMPTS):
     return [tuple(torch.cat((a[k], b[k])) for k in range(3)) + (a[3],) for a, b in zip(cache[::2], cache[1::2])]
 
 
-def schedule(job, seed, iterations=50):
+def schedule(job, seed, iterations=50, samples=None):
+    if samples is None:
+        samples = len(PROMPTS)
     keep = PLANS[job][1]
     freq = ([4] * 3 + [2] * 3 + [1] * 7) if job == "E" else [1] * keep
     cycle = [t for t, w in enumerate(freq) for _ in range(w)]
@@ -100,15 +104,22 @@ def schedule(job, seed, iterations=50):
     while len(stream) < iterations:
         rng.shuffle(cycle)
         stream.extend(cycle)
+    if samples > len(PROMPTS):
+        # Cycle through every caption before reusing one. The timestep stream stays fixed.
+        if samples > iterations:
+            raise ValueError("Need at least one update per calibration prompt")
+        prompt_ids = list(range(samples))
+        rng.shuffle(prompt_ids)
+        return [t + keep * prompt_ids[i % samples] for i, t in enumerate(stream[:iterations])]
     counts = [0] * keep
     order = []
     for t in stream[:iterations]:
-        order.append(t + keep * ((counts[t] + seed) % len(PROMPTS)))
+        order.append(t + keep * ((counts[t] + seed) % samples))
         counts[t] += 1
     return order
 
 
-def tune(block, cache, job, index, checks=CHECKS):
+def tune(block, cache, job, index, checks=CHECKS, lr=0.01, scale_lr=0.001):
     with torch.no_grad():
         targets = [block(*args) for args in cache]
     params = {
@@ -116,12 +127,12 @@ def tune(block, cache, job, index, checks=CHECKS):
     }
     opt = SignSGD(
         [
-            dict(params=[p.delta for p in params.values()], lr=0.01),
-            dict(params=[p.gain for p in params.values()], lr=0.001),
+            dict(params=[p.delta for p in params.values()], lr=lr),
+            dict(params=[p.gain for p in params.values()], lr=scale_lr),
         ],
-        lr=0.01,
+        lr=lr,
     )
-    order = schedule(job, 17 + index, checks[-1])
+    order = schedule(job, 17 + index, checks[-1], samples=len(cache) // PLANS[job][1])
 
     def error(i, weights):
         out = torch.func.functional_call(block, weights, cache[i])
@@ -142,8 +153,8 @@ def tune(block, cache, job, index, checks=CHECKS):
         if step == checks[-1]:
             break
         opt.zero_grad(set_to_none=True)
-        for g, lr in zip(opt.param_groups, (0.01, 0.001)):
-            g["lr"] = lr * (1 - step / checks[-1])
+        for g, rate in zip(opt.param_groups, (lr, scale_lr)):
+            g["lr"] = rate * (1 - step / checks[-1])
         with torch.enable_grad():
             loss = error(order[step], {k: p.value() for k, p in params.items()})
             loss.backward()
@@ -155,7 +166,7 @@ def tune(block, cache, job, index, checks=CHECKS):
 
 
 @torch.no_grad()
-def run(pipe, path, out, job):
+def run(pipe, path, out, job, *, manifest=None, samples=16, lr=0.01, scale_lr=0.001):
     out.mkdir(exist_ok=True, parents=True)
     pipe.transformer.requires_grad_(False)
     pipe.set_progress_bar_config(disable=True)
@@ -181,10 +192,29 @@ def run(pipe, path, out, job):
         ),
     ]
     if job != "A":
-        cache = collect(pipe, job)
+        prompts = PROMPTS
+        if manifest is not None:
+            with manifest.open(encoding="utf-8", newline="") as stream:
+                rows = list(csv.DictReader(stream, delimiter="\t"))
+            if not 1 <= samples <= min(len(rows), CHECKS[-1]):
+                raise ValueError("Invalid calibration prompt count")
+            prompts = [row["caption"].strip() for row in rows[:samples]]
+            if not all(prompts) or len(set(prompts)) != samples or any(case[1] in prompts for case in cases):
+                raise ValueError("Empty, duplicate or evaluation prompt in calibration data")
+            config = dict(
+                job=job,
+                samples=samples,
+                lr=lr,
+                scale_lr=scale_lr,
+                iterations=CHECKS[-1],
+                manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                ids=[row["id"] for row in rows[:samples]],
+            )
+            (out / f"{job}_config.json").write_text(json.dumps(config, indent=2))
+        cache = collect(pipe, job, prompts)
         history = []
         for i, block in enumerate(pipe.transformer.blocks):
-            cache, row = tune(block, cache, job, i)
+            cache, row = tune(block, cache, job, i, lr=lr, scale_lr=scale_lr)
             history.append(row)
             (out / f"{job}_loss.json").write_text(json.dumps(history, indent=2))
             print(job, row, flush=True)
@@ -229,6 +259,19 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("job", choices=list("ABCDE"))
+    parser.add_argument("--manifest", type=Path, help="OpenS2V id/caption TSV")
+    parser.add_argument("--samples", type=int, default=16)
+    parser.add_argument("--lr", type=float, default=0.01)
+    parser.add_argument("--scale-lr", type=float, default=0.001)
     args = parser.parse_args()
     base = WanPipeline.from_pretrained(str(args.model), torch_dtype=torch.bfloat16).to("cuda")
-    run(base, args.model, args.output, args.job)
+    run(
+        base,
+        args.model,
+        args.output,
+        args.job,
+        manifest=args.manifest,
+        samples=args.samples,
+        lr=args.lr,
+        scale_lr=args.scale_lr,
+    )
