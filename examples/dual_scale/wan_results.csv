@@ -1,0 +1,3 @@
+model,seed,mode,group,search,transformer_layers,transformer_nmse,transformer_2_layers,transformer_2_nmse,rgb_mae_vs_bf16,psnr_db_vs_bf16
+Wan2.2-T2V-A14B-Diffusers,42,mx,0,8,400,0.012449389277347083,400,0.012244969760719161,0.116215035,15.623094
+Wan2.2-T2V-A14B-Diffusers,42,dual,128,8,400,0.010102601664279029,400,0.009944879643783868,0.15213668,13.388044

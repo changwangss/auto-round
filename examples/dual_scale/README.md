@@ -48,3 +48,12 @@ This is diagonal calibration without learned rounding. Use --group 0 for plain M
 or --target-format e4m3 or e5m2 for MXFP8. Nonfinite inputs are rejected before quantization.
 
 See [measured results](results.csv).
+
+## Wan T2V pilot on NVIDIA B200
+
+[Full run](wan_results.csv) uses the prompt in wan.py. Each expert's NMSE is the sum of squared
+weight errors divided by the sum of squared original weights across 400 Linear layers, after rounding
+reconstructed weights back to BF16. Group 128 reduced NMSE by 18.9% and 18.8% versus plain MXFP4.
+Pre-encode RGB MAE increased from 0.1162 to 0.1521 on [0,1] pixels. PSNR dropped from 15.62 to 13.39 dB.
+At frame 17 the cat faced the camera in the dual-scale sample and faced away in both other samples.
+Composition changed, so this single seed does not establish a quality ranking. No native FP4 speed was measured.

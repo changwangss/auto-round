@@ -12,10 +12,10 @@ def compare(folder, group):
     names = ["bf16", "mx", f"dual{group}"]
     videos = [np.load(folder / f"{name}.npy", mmap_mode="r") for name in names]
     ref = videos[0]
-    if not all(v.shape == ref.shape and v.dtype == np.uint8 for v in videos):
-        raise ValueError("Expected matching uint8 videos")
+    if not all(v.shape == ref.shape and v.dtype == np.float32 and v.min() >= 0 and v.max() <= 1 for v in videos):
+        raise ValueError("Expected matching float32 videos in [0,1]")
     for name, video in zip(names[1:], videos[1:]):
-        delta = (video.astype(np.float32) - ref) / 255
+        delta = video - ref
         print(name, "RGB MAE", np.abs(delta).mean(), "PSNR", -10 * np.log10(np.square(delta).mean()))
     font = ImageFont.load_default(size=23)
     with imageio.get_writer(folder / f"comparison{group}.mp4", fps=16, quality=9) as writer:
@@ -25,7 +25,8 @@ def compare(folder, group):
             for index, (frame, label) in enumerate(zip(frames, ("BF16", "MXFP4", f"Dual MXFP4    K = {group}"))):
                 x = 512 * index
                 draw.text((x + 12, 6), label, font=font)
-                canvas.paste(Image.fromarray(frame).resize((512, 295)), (x, 36))
+                pixels = np.rint(frame * 255).astype(np.uint8)
+                canvas.paste(Image.fromarray(pixels).resize((512, 295)), (x, 36))
             writer.append_data(np.asarray(canvas))
 
 
