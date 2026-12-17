@@ -57,3 +57,48 @@ reconstructed weights back to BF16. Group 128 reduced NMSE by 18.9% and 18.8% ve
 Pre-encode RGB MAE increased from 0.1162 to 0.1521 on [0,1] pixels. PSNR dropped from 15.62 to 13.39 dB.
 At frame 17 the cat faced the camera in the dual-scale sample and faced away in both other samples.
 Composition changed, so this single seed does not establish a quality ranking. No native FP4 speed was measured.
+
+## Denoising and expert ablation
+
+Use eight free GPUs with enough memory for a full BF16 model on each. This experiment used B200 GPUs.
+The local model directory must include the [Wan model card](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers)
+with the Diffusers boxing prompt pair. The two cases share a seed, but use different shapes and schedules.
+Compare each case to its own reference.
+
+```bash
+export PYTHONPATH="$PWD"
+OMP_NUM_THREADS=4 python examples/dual_scale/trajectory.py "$MODEL" traces
+for case in garden boxing; do
+    python examples/dual_scale/analyze.py traces "$case"
+    python examples/dual_scale/plot.py traces/"$case"
+done
+```
+
+| Run | High noise | Low noise |
+|---|---|---|
+| A | BF16 | BF16 |
+| B | MXFP4 | MXFP4 |
+| C | Dual 128 | Dual 128 |
+| D | BF16 | Dual 128 |
+| E | Dual 128 | BF16 |
+| F | MXFP4 | Dual 128 |
+
+Garden reproduces wan.py including its VAE cast. Boxing uses a directly loaded FP32 VAE, 1280×720,
+81 frames, 40 steps, guidance 4/3, 16 fps and the checkpoint scheduler. Both use seed 42.
+All runs in each case share initial noise and text embeddings. A–F evolve independently.
+TF_MX and TF_DUAL evaluate B and C on A's exact input at every step and discard the update.
+A replay therefore has no independent output video or post-step error.
+
+The step CSV files record NMSE and cosine similarity against A for the incoming latent,
+guided model prediction (cfg), and updated latent (post). The block CSV files sample every
+256th token of each conditional block output across all channels. They include effects from preceding blocks.
+Mean errors weight steps equally. High and low rows follow the actual scheduler threshold.
+The plot shows the two replay curves in the colors of B and C. Overlapping curves can hide one another.
+
+[Summary](ablation.csv) · [Step metrics](steps.csv) · [Block means by stage](blocks.csv)
+
+At seed 42, D was closest to A among quantized runs in both cases (26.33 and 24.68 dB).
+Changing only the low-noise expert shifted PSNR by less than 0.13 dB for C vs E and B vs F.
+On identical BF16 inputs, dual-scale reduced mean guided prediction NMSE in both cases.
+Free-running PSNR fell for garden and rose for boxing compared with plain MXFP4.
+These two samples cannot rank perceptual quality. The videos and model weights stay local.
