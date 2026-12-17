@@ -1,0 +1,11 @@
+weight,group,search,nmse
+transformer.blocks.0.attn1.to_q.weight,0,0,0.012832331471145153
+transformer.blocks.0.attn1.to_q.weight,0,8,0.01196405477821827
+transformer.blocks.0.attn1.to_q.weight,-1,0,0.013204192742705345
+transformer.blocks.0.attn1.to_q.weight,-1,8,0.011516452766954899
+transformer.blocks.0.attn1.to_q.weight,256,0,0.011828870512545109
+transformer.blocks.0.attn1.to_q.weight,256,8,0.010299202054738998
+transformer.blocks.0.attn1.to_q.weight,128,0,0.01166942622512579
+transformer.blocks.0.attn1.to_q.weight,128,8,0.009765209630131721
+transformer.blocks.0.attn1.to_q.weight,64,0,0.011318291537463665
+transformer.blocks.0.attn1.to_q.weight,64,8,0.009018849581480026

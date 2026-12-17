@@ -1,0 +1,50 @@
+# Dual-scale MXFP4 reference
+
+This experiment compares weight reconstruction with BF16 compute. It does not require a special GEMM kernel.
+The Python API is separate from AutoRound scheme registration. Start with
+[quantize and Packed.decode](../../auto_round/data_type/dual_scale.py), then read
+[decode_hif4, decode_hif8 and convert](../../auto_round/data_type/hifloat.py).
+
+For W[N,K], each group of 32 contiguous K entries shares one E8M0 byte.
+The reconstructed weight equals the FP32 outer scale times 2 raised to the stored exponent minus 127
+times the E2M1 value. Two elements share a byte, even index in the low nibble.
+Group 0 disables the outer scale, -1 selects one per tensor, and positive sizes must be multiples of 32 dividing K.
+Search 0 uses peak/6 for the outer scale and rounds inner exponents up.
+Positive search also evaluates the adjacent smaller exponent and as many logarithmically spaced outer scales
+in [1,2) as requested. Selection minimizes squared reconstruction error.
+The packed safetensors layout is experimental. Wan's optional --export writes one file per selected matrix.
+Use Packed.load(path).decode() to reconstruct it. Other parameters still require the source model.
+
+## Run from the repository root
+
+Use a local Wan2.2-T2V-A14B-Diffusers directory and a GPU that fits the complete pipeline.
+Install the project with Diffusers, imageio[ffmpeg] and Pillow. Set MODEL to the model path.
+
+```bash
+export PYTHONPATH="$PWD"
+python examples/dual_scale/layer.py "$MODEL"
+for mode in bf16 mx dual; do
+    python examples/dual_scale/wan.py "$MODEL" results "$mode" --group 128
+done
+python examples/dual_scale/compare.py results
+python examples/dual_scale/convert.py input.safetensors output.safetensors --group 64
+```
+
+The Wan script changes Linear weights inside both experts' transformer blocks only.
+It uses seed 42, 832×480, 33 frames at 16 fps, 30 steps and guidance 4/3.
+The comparison uses pre-encode RGB pixels. Pixel similarity to one BF16 sample does not measure general video quality.
+
+## HiFloat input contract
+
+One matrix per safetensors file. HiF8 uses uint8 data[N,K] with the
+[default dot prefix](https://arxiv.org/abs/2409.16626).
+For [HiF4](https://arxiv.org/abs/2602.11287), set G=K/64 and supply uint8 data[N,32G],
+e6m2[N,G], e1_8[N,G] and e1_16[N,2G]. Pack earlier elements into lower bits.
+The external layout must be normalized to this contract, including any external scaling.
+No vendor-specific checkpoint layout has been verified.
+Group 64 uses the decoded E6M2 as a candidate. Set --search 0 to keep it fixed.
+Optional activations[...,K] weight errors by the mean squared input per channel.
+This is diagonal calibration without learned rounding. Use --group 0 for plain MXFP4
+or --target-format e4m3 or e5m2 for MXFP8. Nonfinite inputs are rejected before quantization.
+
+See [measured results](results.csv).
