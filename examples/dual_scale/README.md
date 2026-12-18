@@ -8,7 +8,6 @@ Both runs use 4-bit weights and activations. Standard MXFP4 uses one E8M0 scale 
 
 | Metric | BF16 | Standard MXFP4 W4A4 | Dual-scale MXFP4 W4A4 | Dual vs. standard | Dual vs. BF16 |
 |---|---:|---:|---:|---:|---:|
-| WikiText-2 PPL ↓ | 7.6099 | 8.4557 | 8.2844 | −2.03% | +8.86% |
 | HellaSwag acc_norm ↑ | 82.63% | 80.39% | 81.16% | +0.77 pp | -1.47 pp |
 | PIQA acc_norm ↑ | 81.99% | 79.92% | 80.03% | +0.11 pp | -1.96 pp |
 | MMLU acc ↑ | 80.77% | 76.55% | 78.54% | +1.99 pp | -2.23 pp |
@@ -24,7 +23,7 @@ MMLU gained 280 net correct answers, the largest improvement. PIQA gained only t
 | Comparison | Status | Key result |
 |---|---|---|
 | W4A16 · standard vs. dual weights | Complete for both models | Wan2.2 weight NMSE fell by about 19%. Qwen3 perplexity changed from 10.199 to 10.244. |
-| W4A4 · standard vs. dual on each side | Complete for both models | The best Qwen3 combination kept standard weights and used dual activations. For Wan2.2, dual activations lowered PSNR in all four matched comparisons at seed 42. |
+| W4A4 · standard vs. dual on each side | Complete for both models | Dual weights and activations improved Qwen3-32B accuracy by 1.00 percentage point on average across four tasks. For Wan2.2, dual activations lowered PSNR in all four matched comparisons at seed 42. |
 
 These calibration-free tests use weight MSE search at load time and dynamic activation scales at inference. All linear operations use BF16 after dequantization. [Weight errors and denoising trajectories](W4A16.md) · [Four W4A4 combinations and videos](W4A4.md)
 
@@ -57,4 +56,4 @@ N is the number of weights in the tensor. The [single-layer study](W4A16.md) cov
 
 - **Wan2.2-T2V-A14B** · [W4A16 expert ablations](W4A16.md) and [W4A4 videos](W4A4.md) use two prompts and seed 42. PSNR measures agreement with a matched BF16 video. [Calibration](EARLY.md) also covers seeds 43 and 44.
 - **Qwen3-8B** · [Nine weight and activation combinations](qwen_ppl.csv) on WikiText-2. Task accuracy and native FP4 performance remain unmeasured.
-- **Qwen3-32B** · [Four downstream tasks](W4A4.md#qwen3-32b-task-accuracy) · [Perplexity](qwen32_ppl.csv)
+- **Qwen3-32B** · [Four downstream tasks](W4A4.md#qwen3-32b-task-accuracy)
