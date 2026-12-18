@@ -15,12 +15,14 @@
 
 ## 2. Offline 量化
 
-| 对比 | 进度 | 待验证问题 |
+| 对比 | 进度 | 结果与待验证问题 |
 |---|---|---|
-| MXFP4 + AutoRound 与双级 + AutoRound | 部分完成 | [Wan2.2 双级 W4A16 校准](EARLY_CN.md)在三个种子上提高了平均 PSNR。标准 MXFP4 还缺同等校准预算的对照。 |
-| MXFP4 + SmoothQuant 与双级 + SmoothQuant | 待开展 | 固定校准数据、平滑策略和激活格式，比较两种方案。 |
+| MXFP4 + AutoRound 与双级 + AutoRound | 部分完成 | [Wan2.2 双级 W4A16 校准](EARLY_CN.md)在三个种子上提高了平均 PSNR。待补相同校准预算的 W4A4 对照。 |
+| MXFP4 + SmoothQuant 与双级 + SmoothQuant | 待开展 | W4A4 固定校准数据、平滑策略和激活格式，比较两种方案。 |
+| MXFP4 + HMT 与双级 + HMT | [W4A4 已完成](HMT_CN.md) | 全层 HMT 提高了双级在两条 Wan 视频上的 PSNR，但 Qwen3 两种格式的困惑度都上升了。 |
+| MXFP4 + SVDQuant 与双级 + SVDQuant | 待开展 | W4A4 统一低秩分支的秩、精度和平滑设置。 |
 
-目前还无法判断在相同离线优化条件下，增加一级 scale 能带来多少额外收益。
+HMT 无需校准数据，权重可提前变换，激活仍需在线变换。其余三种离线方法还缺标准和双级的同条件对照。
 
 ## 3. Scale 粒度
 

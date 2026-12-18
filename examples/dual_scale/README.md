@@ -15,12 +15,14 @@ These calibration-free tests use weight MSE search at load time and dynamic acti
 
 ## 2. Offline quantization
 
-| Comparison | Status | Evidence still needed |
+| Comparison | Status | Findings and open questions |
 |---|---|---|
-| MXFP4 + AutoRound vs. dual + AutoRound | Partial | [Wan2.2 dual W4A16 calibration](EARLY.md) improved mean PSNR over three seeds. Standard MXFP4 needs the same calibration budget. |
-| MXFP4 + SmoothQuant vs. dual + SmoothQuant | Planned | Match the calibration data, smoothing policy and activation format. |
+| MXFP4 + AutoRound vs. dual + AutoRound | Partial | [Wan2.2 dual W4A16 calibration](EARLY.md) improved mean PSNR over three seeds. A matched W4A4 comparison is pending. |
+| MXFP4 + SmoothQuant vs. dual + SmoothQuant | Planned | For W4A4, match the calibration data, smoothing policy and activation format. |
+| MXFP4 + HMT vs. dual + HMT | [W4A4 complete](HMT.md) | Full HMT improved dual-scale PSNR on both Wan prompts and increased Qwen3 perplexity for both formats. |
+| MXFP4 + SVDQuant vs. dual + SVDQuant | Planned | For W4A4, match the rank, low-rank branch precision and smoothing settings. |
 
-The offline advantage of adding an outer scale remains open.
+HMT requires no calibration data. Only the weights can be rotated ahead of time. Activation rotation runs at inference. The matched AutoRound, SmoothQuant and SVDQuant comparisons remain open.
 
 ## 3. Scale granularity
 

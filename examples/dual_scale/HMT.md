@@ -1,0 +1,90 @@
+# Hadamard transforms for W4A4 weights and activations
+
+[Evaluation plan](README.md) · [中文](HMT_CN.md) · [Paired measurements](hmt.csv) · [Scope ablation](hmt_scope.csv)
+
+## Wan2.2 video fidelity
+
+Each pair holds the weight and activation format fixed and changes only the Hadamard transform (HMT). Higher PSNR in dB indicates closer pixel agreement with the same prompt and BF16 seed 42 reference.
+
+| W4A4 format | Garden baseline | Garden HMT | Boxing baseline | Boxing HMT |
+|---|---:|---:|---:|---:|
+| Standard MXFP4 | 14.208 | 14.745 | 11.138 | 10.814 |
+| Dual 128 | 13.308 | **15.753** | 10.853 | **11.254** |
+
+Full HMT improved dual-scale PSNR by 2.45 dB on garden and 0.40 dB on boxing. For standard MXFP4, garden gained 0.54 dB and boxing lost 0.32 dB. With HMT enabled on both formats, dual led by 1.01 and 0.44 dB respectively. Clothing and movement in boxing still differ from BF16. These results cover two prompts and one seed.
+
+[Garden comparison](media/hmt-garden.mp4) · [Boxing comparison](media/hmt-boxing.mp4)
+
+The left column uses standard MXFP4 and the right uses dual scales. The top row is the unrotated W4A4 baseline. The bottom row applies HMT to all 800 block linear layers.
+
+![Garden W4A4 before and after HMT](media/hmt-garden.webp)
+
+![Boxing W4A4 before and after HMT](media/hmt-boxing.webp)
+
+## Which attention projections benefit?
+
+On the garden prompt, we kept every block linear layer in W4A4 and changed only the set of inputs and weights rotated before quantization. The two selective runs cover self-attention in the 40 high-noise blocks. The full run also covers cross-attention, feed-forward layers and the low-noise expert. Text encoder, VAE and projections outside the blocks are unchanged.
+
+| Rotated projections | Count | MX PSNR (dB) | Dual PSNR (dB) | MX first-step CFG NMSE | Dual first-step CFG NMSE |
+|---|---:|---:|---:|---:|---:|
+| None | 0 | 14.208 | 13.308 | 0.02356 | 0.04891 |
+| All block linears | 800 | 14.745 | **15.753** | **0.01817** | **0.01157** |
+| Value only | 40 | 13.529 | 13.362 | 0.03273 | 0.02791 |
+| Value and output | 80 | **14.771** | 14.072 | 0.02617 | 0.02471 |
+
+In an [earlier W4A16 probe](projection_probe.csv), restoring each self-attention projection to BF16 separately gave the largest first-step improvements for the output projection on garden and V on boxing. That motivated the selection here. Rotating V alone gave little benefit for dual scales and reduced PSNR for standard MXFP4. For standard MXFP4, V plus output came within 0.03 dB of rotating all block linears. The cat faces away from the camera as in BF16. With dual scales the highest PSNR came from full HMT, yet the cat faces the camera. PSNR and subject orientation capture different aspects of the result.
+
+[Five-way comparison at 16 fps](media/garden-scope.mp4) · Standard above, dual below. Columns show BF16, no HMT, full HMT, V only, V plus output.
+
+![Effect of HMT placement on the garden cat](media/garden-scope.webp)
+
+### Subject orientation on the garden prompt
+
+**None of the four dual-scale configurations reproduced the rear view of the BF16 cat.** The [dual-scale comparison](media/garden-dual-only.mp4) shows BF16 followed by W4A4 dual with no HMT, full HMT, V only, then V and output. All use seed 42.
+
+![BF16 next to four dual-scale W4A4 variants](media/garden-dual-only.webp)
+
+[Three-way video](media/garden-bf16-all-vo.mp4) with BF16 on the left, standard MXFP4 with full HMT in the center and standard MXFP4 with high-noise V and output HMT on the right. Rows show frames 1, 17 and 33. The center and right videos differ by only 0.026 dB, yet the cat faces opposite directions. Standard W4A4 without HMT also preserved the rear view. These are independent generations.
+
+![The camera sees the back of the cat on the left and right, and its face in the center](media/orientation.jpg)
+
+### HMT scope on the boxing prompt
+
+| PSNR (dB) | No HMT | All | V only | V and output |
+|---|---:|---:|---:|---:|
+| Standard MXFP4 | **11.138** | 10.814 | 10.860 | 10.885 |
+| Dual-scale MXFP4 | 10.853 | **11.254** | 11.092 | 11.176 |
+
+For dual-scale MXFP4, rotating only the high-noise V and output projections came within 0.078 dB of full HMT. All three HMT variants reduced PSNR for standard MXFP4.
+
+[Boxing comparison video](media/boxing-scope.mp4) · [Per-run metrics](boxing_scope.csv)
+
+![HMT scope on the boxing prompt](media/boxing-scope.webp)
+
+## Qwen3-8B language modeling
+
+Lower WikiText-2 perplexity is better. Both runs cover 298,862 predictions over the same 146 sequences and transform all 252 Transformer block linear layers.
+
+| W4A4 format | Baseline | Full HMT |
+|---|---:|---:|
+| Standard MXFP4 | 10.995 | 11.330 |
+| Dual 128 | 10.562 | 11.077 |
+
+Dual beats standard when both use HMT. However, HMT increases perplexity for both formats relative to their own baselines. [Standard weights with dual activations](W4A4.md) still have the lowest measured W4A4 perplexity at 10.477.
+
+## Method and reproduction
+
+For each group of 128 consecutive input channels, H is a fixed normalized Hadamard matrix. Replacing X and W with XHᵀ and WHᵀ preserves the linear output in exact arithmetic. We rotate weights before quantization and rotate each input at runtime before computing dynamic activation scales. The rotation uses FP32 and casts back to BF16 before quantization. It requires no calibration examples. We did not measure the runtime cost of activation rotation.
+
+We reuse [the baseline formats, prompts, seed 42, evaluation text and BF16 references](W4A4.md). Each format applies to both weights and activations. Run the BF16 Wan reference once as described there. The last two commands replay the selective cases.
+
+```bash
+export PYTHONPATH="$PWD"
+script=examples/dual_scale/w4a4.py
+for fmt in mx dual; do
+    python "$script" wan "$WAN" "$fmt" "$fmt" --hmt all
+    python "$script" qwen Qwen/Qwen3-8B "$fmt" "$fmt" --hmt all --test test-00000-of-00001.parquet
+    python "$script" wan "$WAN" "$fmt" "$fmt" --hmt high-v --scene both
+    python "$script" wan "$WAN" "$fmt" "$fmt" --hmt high-vo --scene both
+done
+```

@@ -23,19 +23,57 @@ def activation(x, dual):
     return (_round(values / scale) * scale).reshape_as(x).copysign_(x).to(x.dtype)
 
 
-def prepare(blocks, weight, act):
-    def hook(module, args):
-        return (activation(args[0], act == "dual"), *args[1:])
+def select_hmt(scope, expert, name):
+    """Wan blocks are ordered high noise first, low noise second."""
+    if scope == "all":
+        return True
+    if not scope or expert != 0:
+        return False
+    return name.endswith(".attn1.to_v") or (scope == "high-vo" and name.endswith(".attn1.to_out.0"))
 
-    for block in blocks:
-        for layer in block.modules():
+
+def prepare(blocks, weight, act, hmt=None):
+    """Apply the same orthogonal rotation before quantizing each linear input and weight."""
+    matrix = None
+    if hmt:
+        from auto_round.algorithms.transforms.hadamard.inplace.hooks import deterministic_hadamard_matrix
+
+        device = next(blocks[0].parameters()).device
+        matrix = deterministic_hadamard_matrix(128, device).float()
+        torch.testing.assert_close(matrix @ matrix.T, torch.eye(128, device=device), atol=1e-5, rtol=1e-5)
+
+    def rotate(x):
+        if matrix is None:
+            return x
+        if x.shape[-1] % 128:
+            raise ValueError("HMT requires complete groups of 128 input channels")
+        return (x.reshape(-1, 128).float() @ matrix.T).reshape_as(x).to(x.dtype)
+
+    rotated_layers = set()
+
+    def hook(module, args):
+        x = rotate(args[0]) if module in rotated_layers else args[0]
+        return (x if act == "bf16" else activation(x, act == "dual"), *args[1:])
+
+    for expert, block in enumerate(blocks):
+        for name, layer in block.named_modules():
             if not isinstance(layer, torch.nn.Linear):
                 continue
-            if weight != "bf16":
+            selected = select_hmt(hmt, expert, name)
+            if selected:
+                rotated_layers.add(layer)
+            if weight != "bf16" or selected:
                 for rows in layer.weight.split(1024):
-                    rows.copy_(quantize(rows, 128 if weight == "dual" else 0, 8).decode())
-            if act != "bf16":
+                    rotated = rotate(rows) if selected else rows
+                    rows.copy_(
+                        rotated if weight == "bf16" else quantize(rotated, 128 if weight == "dual" else 0, 8).decode()
+                    )
+            if act != "bf16" or selected:
                 layer.register_forward_pre_hook(hook)
+    if hmt:
+        if not rotated_layers:
+            raise ValueError(f"No matching HMT layers for {hmt}")
+        print("HMT layers", len(rotated_layers))
 
 
 def qwen(args):
@@ -47,7 +85,7 @@ def qwen(args):
     ids = tokenizer(text, return_tensors="pt", add_special_tokens=False).input_ids[0]
     ids = ids[: len(ids) // 2048 * 2048].view(-1, 2048).cuda()
     model = AutoModelForCausalLM.from_pretrained(args.model, torch_dtype=torch.bfloat16).eval().cuda()
-    prepare([model.model.layers], args.weight, args.act)
+    prepare([model.model.layers], args.weight, args.act, args.hmt)
     total = 0.0
     for batch in ids.split(4):
         pred = model(input_ids=batch, use_cache=False).logits
@@ -64,7 +102,7 @@ def wan(args):
     from diffusers.utils import export_to_video
 
     pipe = WanPipeline.from_pretrained(args.model, torch_dtype=torch.bfloat16).to("cuda")
-    prepare([pipe.transformer.blocks, pipe.transformer_2.blocks], args.weight, args.act)
+    prepare([pipe.transformer.blocks, pipe.transformer_2.blocks], args.weight, args.act, args.hmt)
     pipe.vae.float()
     card = (Path(args.model) / "README.md").read_text()
     cases = [
@@ -88,9 +126,13 @@ def wan(args):
         ),
     ]
     run = f"{args.weight}_{args.act}"
+    if args.hmt:
+        run = f"hmt_{args.hmt}_{run}"
     out = args.output / run
     out.mkdir(parents=True, exist_ok=True)
     for name, pos, neg, height, width, frames, steps in cases:
+        if args.scene != "both" and name != args.scene:
+            continue
         if name == "boxing":
             pipe.vae = AutoencoderKLWan.from_pretrained(args.model, subfolder="vae", torch_dtype=torch.float32).cuda()
         first = []
@@ -134,9 +176,19 @@ if __name__ == "__main__":
     parser.add_argument("model")
     parser.add_argument("weight", choices=["bf16", "mx", "dual"])
     parser.add_argument("act", choices=["bf16", "mx", "dual"])
+    parser.add_argument(
+        "--hmt",
+        nargs="?",
+        const="all",
+        choices=["all", "high-v", "high-vo"],
+        help="Apply grouped Hadamard transforms to all block projections or selected Wan self-attention inputs",
+    )
+    parser.add_argument("--scene", choices=["both", "garden", "boxing"], default="both", help="Wan prompt selection")
     parser.add_argument("--test", type=Path, help="WikiText-2 raw test parquet")
     parser.add_argument("--output", type=Path, default=Path("wan-results"))
     args = parser.parse_args()
+    if args.task == "qwen" and args.hmt in ("high-v", "high-vo"):
+        parser.error("Selective self-attention HMT requires Wan")
     if args.task == "qwen" and args.test is None:
         parser.error("Qwen requires --test")
     with torch.no_grad():
