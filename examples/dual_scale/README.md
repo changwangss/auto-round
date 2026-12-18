@@ -2,6 +2,23 @@
 
 [中文](README_CN.md) · [W4A16](W4A16.md) · [W4A4](W4A4.md) · [AutoRound calibration](EARLY.md)
 
+## Qwen3-32B W4A4 accuracy target
+
+Dual 128 + AWQ + AutoRound averaged **83.74%** against 84.57% for BF16. The absolute loss was 0.83 percentage points and the relative loss was 0.979%. Both targets were met on the mean. MMLU still lost 1.84% relative to BF16.
+
+| Method | HellaSwag | PIQA | MMLU | GSM8K | Mean | Loss (pp) | Relative loss |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| BF16 | 82.63% | 81.99% | 80.77% | 92.87% | 84.57% | 0.00 | 0.000% |
+| MXFP4 | 80.39% | 79.92% | 76.55% | 90.22% | 81.77% | 2.80 | 3.306% |
+| Dual 128 | 81.16% | 80.03% | 78.54% | 91.36% | 82.77% | 1.79 | 2.122% |
+| MXFP4 + AWQ | 81.02% | 80.52% | 77.96% | 87.11% | 81.65% | 2.91 | 3.446% |
+| Dual 128 + AWQ | 81.64% | 80.90% | 79.18% | 91.81% | 83.38% | 1.19 | 1.401% |
+| Dual 128 + AutoRound | 81.15% | 80.63% | 79.13% | 91.66% | 83.14% | 1.42 | 1.684% |
+| Dual 128 + AWQ + AutoRound | 81.88% | 81.23% | 79.28% | 92.57% | 83.74% | 0.83 | 0.979% |
+| Dual 128 + Selective HMT | 81.26% | 79.65% | 79.24% | 93.25% | 83.35% | 1.22 | 1.438% |
+
+[Calibration, paired scores and reproduction](TUNING.md)
+
 ## Qwen3-32B with dual scales on both weights and activations
 
 Both runs use 4-bit weights and activations. Standard MXFP4 uses one E8M0 scale per 32 values. Dual-scale MXFP4 adds one FP32 scale per 128 values on both sides. Neither run uses calibration or HMT.
@@ -43,6 +60,7 @@ These calibration-free tests use weight MSE search at load time and dynamic acti
 | Comparison | Status | Findings and open questions |
 |---|---|---|
 | MXFP4 + AWQ vs. dual + AWQ | [W4A4 complete](AWQ.md) | Qwen3-32B results cover standard MXFP4, dual 128 and dual 512. |
+| Dual 128 with AutoRound, AWQ + AutoRound or selective HMT | [W4A4 complete](TUNING.md) | All Qwen3-32B decoder projections remain W4A4. |
 | MXFP4 + AutoRound vs. dual + AutoRound | Partial | [Wan2.2 dual W4A16 calibration](EARLY.md) improved mean PSNR over three seeds. A matched W4A4 comparison is pending. |
 | MXFP4 + SmoothQuant vs. dual + SmoothQuant | Planned | For W4A4, match the calibration data, smoothing policy and activation format. |
 | MXFP4 + HMT vs. dual + HMT | [W4A4 complete](HMT.md) | Full HMT improved dual-scale PSNR on both Wan prompts and increased Qwen3 perplexity for both formats. See [garden first-frame alignment](HMT.md#garden-first-frame-alignment) for the signed HMT trials. |

@@ -131,6 +131,57 @@ def configure(model, weight, act, group=128, down_only=False):
     return len(groups)
 
 
+@torch.no_grad()
+def selective(model, folder, report):
+    h = torch.ones(1, 1, device="cuda")
+    for _ in range(7):
+        h = torch.cat([torch.cat([h, h], 1), torch.cat([h, -h], 1)])
+    h = h / (128**0.5)
+
+    def rotate(x):
+        return (x.reshape(-1, 128).float() @ h).reshape_as(x).to(x.dtype)
+
+    def encode(w):
+        return torch.cat([quantize(t, 128, 8).decode().to(t.dtype) for t in w.split(1024)])
+
+    selected = set()
+
+    def hook(m, args):
+        x = rotate(args[0]) if m in selected else args[0]
+        return (qdq(x, 128), *args[1:])
+
+    rows = []
+    for i, b in enumerate(model.model.layers):
+        for k, m in [
+            ("qkv", b.self_attn.qkv_proj),
+            ("o", b.self_attn.o_proj),
+            ("gate_up", b.mlp.gate_up_proj),
+            ("down", b.mlp.down_proj),
+        ]:
+            w = m.weight
+            best = encode(w)
+            if k != "o":
+                _, x = torch.load(Path(folder) / f"{i}_{k}.pt", map_location="cuda", weights_only=True)
+                y = (x @ w.T).float()
+                rotated = encode(rotate(w))
+
+                def loss(a, b, y=y):
+                    return ((qdq(a, 128) @ b.T).float() - y).square().mean().item()
+
+                before, after = loss(x, best), loss(rotate(x), rotated)
+                if after < before:
+                    selected.add(m)
+                    best = rotated
+                rows.append(dict(block=i, projection=k, original=before, rotated=after, selected=after < before))
+            w.copy_(best)
+            m.register_forward_pre_hook(hook)
+        if i % 8 == 7:
+            print("HMT", i, len(selected), flush=True)
+    assert len(rows) == 192
+    Path(report).write_text(json.dumps(rows))
+    return len(selected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model")
@@ -145,7 +196,14 @@ def main():
         help="FP32 scale granularity for dual weights and activations",
     )
     parser.add_argument("--down-only", action="store_true", help="Use dual scales only for FFN down projections")
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument("--selective-hmt", type=Path, help="Calibration directory from qwen_awq.py collect")
+    variant.add_argument("--rounded", type=Path, help="Directory of tuned blocks produced by qwen_round.py")
     args = parser.parse_args()
+    if (args.selective_hmt or args.rounded) and (
+        args.format != "dual_dual" or args.outer_group != "128" or args.down_only or args.awq
+    ):
+        parser.error("Selective HMT and tuned blocks require dual_dual 128. Apply AWQ during tuning.")
     group = -1 if args.outer_group == "tensor" else int(args.outer_group)
     if (group != 128 or args.down_only) and args.format != "dual_dual":
         parser.error("Granularity and selective runs require dual_dual")
@@ -175,19 +233,38 @@ def main():
         attention_backend="FLASH_ATTN",
     )
     weight, act = args.format.split("_")
-    if args.awq:
-        from qwen_awq import fold
+    if args.selective_hmt:
+        folder = args.output / "selective128"
+        folder.mkdir(parents=True, exist_ok=True)
+        print(
+            "Rotated projections",
+            lm.model.apply_model(lambda m: selective(m, args.selective_hmt, folder / "selection.json")),
+        )
+    elif args.rounded:
+        from qwen_round import install
 
-        scale_format = "g512" if group == 512 else weight
-        print("AWQ blocks", lm.model.apply_model(lambda m: fold(m, args.awq, scale_format)))
-    if weight != "bf16":
-        print("Quantized projections", lm.model.apply_model(lambda m: configure(m, weight, act, group, args.down_only)))
-    if args.awq:
-        folder = args.output / f"awq_{scale_format}"
-    elif group != 128 or args.down_only:
-        folder = args.output / (("down" if args.down_only else "g") + args.outer_group)
+        method = (args.rounded / "method.txt").read_text().strip()
+        if method not in ("ar128", "awq_ar128"):
+            parser.error("Unknown rounding method")
+        folder = args.output / method
+        print("Tuned projections", lm.model.apply_model(lambda m: install(m, args.rounded)))
     else:
-        folder = args.output / args.format
+        if args.awq:
+            from qwen_awq import fold
+
+            scale_format = "g512" if group == 512 else weight
+            print("AWQ blocks", lm.model.apply_model(lambda m: fold(m, args.awq, scale_format)))
+        if weight != "bf16":
+            print(
+                "Quantized projections",
+                lm.model.apply_model(lambda m: configure(m, weight, act, group, args.down_only)),
+            )
+        if args.awq:
+            folder = args.output / f"awq_{scale_format}"
+        elif group != 128 or args.down_only:
+            folder = args.output / (("down" if args.down_only else "g") + args.outer_group)
+        else:
+            folder = args.output / args.format
     folder.mkdir(parents=True, exist_ok=True)
     for task in args.tasks.split(","):
         result = lm_eval.simple_evaluate(
