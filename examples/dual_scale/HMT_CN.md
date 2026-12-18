@@ -65,7 +65,7 @@
 
 全程双级的另一组实验在高噪声专家每个线性层的输入通道上生成固定的随机 ±1 符号。权重与激活在 HMT 前乘相同的符号，低噪声专家保持原始 HMT。符号种子独立于视频种子。未量化时，配对变换保持线性运算结果。量化后，不同的符号会改变舍入误差。这里仅评估一个提示词和一个生成种子。
 
-**全程双级 W4A4 在符号种子 1 下恢复了背影**，第 17 和 33 帧也保持了朝向。符号种子 2 的首帧 PSNR 更高，但猫面向镜头。不能仅靠 PSNR 选择变换。符号种子 3 在推理前中断，未纳入统计。视频从左至右为 BF16、双级、双级 HMT、符号种子 1、首步 BF16 后切换双级 HMT。
+**全程双级 W4A4 在符号种子 1 下恢复了背影**，第 17 和 33 帧也保持了朝向。符号种子 2 的首帧 PSNR 更高，但猫面向镜头。不能仅靠 PSNR 选择变换。符号种子 3 首次运行中断，补跑结果见下节。视频从左至右为 BF16、双级、双级 HMT、符号种子 1、首步 BF16 后切换双级 HMT。
 
 ![Frame 1](media/align-first.jpg)
 
@@ -80,6 +80,43 @@ done
 for n in 1 2; do
     python "$script" wan "$WAN" dual dual --scene garden --hmt all --sign-seed "$n"
 done
+```
+
+### 首步 CFG 能否预测首帧朝向？
+
+在生成种子 42 上，用 BF16 首步 CFG 输出给 6 组全程双级 W4A4 排序。只改变高噪声专家 HMT 的符号种子（3 至 8）。种子 1、2 已看过成片，仅用于复核。复用原 30 步调度器的第 1 步（t=999）。整体指标计算完整 CFG 输出的 NMSE，空间指标对第一个时间切片做 4×4 平均池化后计算 NMSE。筛选需要 BF16 参考，选定后推理全程使用双级 W4A4。
+
+两个指标均选出符号种子 7（整体 0.01126，空间 0.00846），因此无法区分两种排序方法。种子 3 作为固定对照。生成种子 44 沿用符号种子 7，不重新筛选。44 的 BF16 猫头朝向镜头，42 则背向镜头。
+
+| 生成种子 | 符号种子 | 第 10 步 latent NMSE | 首帧 PSNR (dB) | 视频 PSNR (dB) |
+|---|---|---:|---:|---:|
+| 42 | unsigned | 0.003420 | 14.29 | 15.75 |
+| 42 | 7 | 0.001786 | 16.89 | 17.40 |
+| 42 | 3 | 0.005976 | 12.49 | 13.56 |
+| 44 | unsigned | 0.001701 | 16.13 | 16.92 |
+| 44 | 7 | 0.005869 | 11.96 | 13.36 |
+
+生成种子 42 上，原始 HMT 和符号种子 3 都是正面。符号种子 7 在第 1、17、33 帧都恢复了背面。与原始 HMT 相比，首帧提高 2.60 dB，整段提高 1.65 dB。尾巴和背景仍有差异。生成种子 44 上，原始 HMT 保留了正面。换用符号种子 7 后，首帧和整段分别下降 4.17 和 3.56 dB。符号种子 7 仍生成背影，与 BF16 朝向相反。只用一个样本的首步误差选符号，未能跨种子稳定保留朝向。
+
+下图从左到右为第 1、17、33 帧。视频上排为生成种子 42，下排为 44，各排依次为 BF16、原始 HMT、符号种子 7。
+
+![Frames 1, 17, 33](media/rank.jpg)
+
+[CFG scores](probe.csv) · [PSNR](validation.csv) · [MP4](media/rank.mp4)
+
+```bash
+script=examples/dual_scale/w4a4.py
+python "$script" wan "$WAN" bf16 bf16 --scene garden
+for n in 1 2 3 4 5 6 7 8; do
+    python "$script" wan "$WAN" dual dual --scene garden --hmt all --sign-seed "$n" --probe-only
+done
+python "$script" wan "$WAN" dual dual --scene garden --hmt all --probe-only
+for n in 7 3; do
+    python "$script" wan "$WAN" dual dual --scene garden --hmt all --sign-seed "$n"
+done
+python "$script" wan "$WAN" bf16 bf16 --scene garden --seed 44
+python "$script" wan "$WAN" dual dual --scene garden --hmt all --seed 44
+python "$script" wan "$WAN" dual dual --scene garden --hmt all --sign-seed 7 --seed 44
 ```
 
 ### 拳击猫的分层对照

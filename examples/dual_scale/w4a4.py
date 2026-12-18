@@ -1,6 +1,7 @@
 """Calibration-free accuracy evaluation for Wan2.2 and Qwen3. Uses BF16 linear operations."""
 
 import argparse
+import json
 import math
 import re
 from pathlib import Path
@@ -110,6 +111,24 @@ def qwen(args):
     print(args.weight, args.act, len(ids), len(ids) * 2047, math.exp(total / (len(ids) * 2047)))
 
 
+def cfg_scores(pred, reference):
+    """Score the original first guided prediction, before the scheduler update."""
+    if pred.shape != reference.shape or pred.ndim != 5:
+        raise ValueError("Expected matching [batch, channels, time, height, width] tensors")
+
+    def nmse(x, y):
+        return ((x - y).square().sum() / y.square().sum()).item()
+
+    pool = torch.nn.functional.avg_pool2d
+    x, y = pred.float(), reference.float()
+    a, b = x[:, :, 0], y[:, :, 0]
+    return {"global": nmse(x, y), "first": nmse(a, b), "spatial": nmse(pool(a, 4), pool(b, 4))}
+
+
+class ProbeComplete(Exception):
+    """Stop before updating the original scheduler."""
+
+
 def wan(args):
     import numpy as np
     from diffusers import AutoencoderKLWan, WanPipeline
@@ -151,7 +170,8 @@ def wan(args):
         run += f"_warm{args.bf16_steps}"
     if args.sign_seed is not None:
         run += f"_sign{args.sign_seed}"
-    out = args.output / run
+    root = args.output if args.seed == 42 else args.output / f"seed_{args.seed}"
+    out = root / run
     out.mkdir(parents=True, exist_ok=True)
     for name, pos, neg, height, width, frames, steps in cases:
         if args.scene != "both" and name != args.scene:
@@ -165,6 +185,12 @@ def wan(args):
 
         def capture(pred, *inputs, **kwargs):
             nonlocal completed
+            if args.probe_only:
+                ref = np.load(root / "bf16_bf16" / f"{name}_cfg.npy")
+                scores = cfg_scores(pred, torch.from_numpy(ref).to(pred.device))
+                print(run, name, scores)
+                (out / f"{name}_scores.json").write_text(json.dumps(scores, indent=2))
+                raise ProbeComplete
             if not first:
                 first.append(pred.float().cpu().numpy())
             result = step(pred, *inputs, **kwargs)
@@ -184,8 +210,10 @@ def wan(args):
                 num_inference_steps=steps,
                 guidance_scale=4.0,
                 guidance_scale_2=3.0,
-                generator=torch.Generator(device="cuda").manual_seed(42),
+                generator=torch.Generator(device="cuda").manual_seed(args.seed),
             ).frames[0]
+        except ProbeComplete:
+            continue
         finally:
             pipe.scheduler.step = step
         export_to_video(rgb, str(out / f"{name}.mp4"), fps=16)
@@ -193,7 +221,7 @@ def wan(args):
             np.save(out / f"{name}.npy", rgb)
             np.save(out / f"{name}_cfg.npy", first[0])
         else:
-            ref = args.output / "bf16_bf16"
+            ref = root / "bf16_bf16"
             y = np.load(ref / f"{name}_cfg.npy")
             diff = rgb - np.load(ref / f"{name}.npy", mmap_mode="r")
             nmse = np.square(first[0] - y).sum(dtype=np.float64) / np.square(y).sum(dtype=np.float64)
@@ -219,7 +247,13 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=Path("wan-results"))
     parser.add_argument("--bf16-steps", type=int, default=0, help="Quantize after this many original garden steps")
     parser.add_argument("--sign-seed", type=int, help="Seed for high-noise expert per-layer input signs before HMT")
+    parser.add_argument("--seed", type=int, default=42, help="Wan generation seed, independent of the sign seed")
+    parser.add_argument("--probe-only", action="store_true", help="Score Wan CFG at the first original timestep")
     args = parser.parse_args()
+    if args.task != "wan" and (args.seed != 42 or args.probe_only):
+        parser.error("Generation seeds and CFG probes require Wan")
+    if args.probe_only and (args.bf16_steps or (args.weight, args.act) == ("bf16", "bf16")):
+        parser.error("Probe a quantized first step after generating a separate BF16 reference")
     if args.bf16_steps or args.sign_seed is not None:
         if (args.task, args.scene, args.hmt, args.weight, args.act) != ("wan", "garden", "all", "dual", "dual"):
             parser.error("Alignment runs require wan, dual dual, --scene garden and --hmt all")

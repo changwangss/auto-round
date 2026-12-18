@@ -65,7 +65,7 @@ Keeping both CFG branches in BF16 for the first denoising step restored the rear
 
 The all-dual trials use a separate random ±1 sign per input channel in each high-noise linear layer. We apply the same fixed signs to weights and activations before HMT, leaving low-noise HMT unchanged. The sign seed is independent of the generation seed. This paired transformation preserves the linear operation in exact arithmetic and changes rounding errors after quantization. These observations cover one prompt and one generation seed.
 
-**Sign seed 1 restored the rear view with dual-scale W4A4 throughout**, including frames 17 and 33. Sign seed 2 scored higher on frame 1 PSNR but produced a front view. PSNR alone cannot select the transform for this task. Sign seed 3 was interrupted before inference and is excluded. The video shows BF16, dual, dual HMT, sign seed 1 and a one-step BF16 prefix followed by dual HMT, from left to right.
+**Sign seed 1 restored the rear view with dual-scale W4A4 throughout**, including frames 17 and 33. Sign seed 2 scored higher on frame 1 PSNR but produced a front view. PSNR alone cannot select the transform for this task. The next section includes the completed rerun of sign seed 3. The video shows BF16, dual, dual HMT, sign seed 1 and a one-step BF16 prefix followed by dual HMT, from left to right.
 
 ![Frame 1](media/align-first.jpg)
 
@@ -80,6 +80,43 @@ done
 for n in 1 2; do
     python "$script" wan "$WAN" dual dual --scene garden --hmt all --sign-seed "$n"
 done
+```
+
+### Can first-step CFG error predict orientation?
+
+Six all-dual W4A4 candidates vary only the high-noise HMT signs (seeds 3 through 8). Generation seed 42 supplies the BF16 CFG reference at the first original step (t=999 of 30 steps). Previously viewed sign seeds 1 and 2 are excluded from selection. Global NMSE covers the entire prediction. Spatial NMSE uses the first temporal slice after 4×4 average pooling. Only selection requires a BF16 reference.
+
+Both metrics selected sign seed 7 (global 0.01126, spatial 0.00846), so the two ranking methods cannot be distinguished here. Sign seed 3 is a fixed control. Generation seed 44 reuses sign seed 7 without reselection. Its BF16 cat faces the viewer, while the cat in seed 42 faces away.
+
+| Generation seed | Sign seed | Step 10 latent NMSE | Frame 1 PSNR (dB) | Video PSNR (dB) |
+|---|---|---:|---:|---:|
+| 42 | unsigned | 0.003420 | 14.29 | 15.75 |
+| 42 | 7 | 0.001786 | 16.89 | 17.40 |
+| 42 | 3 | 0.005976 | 12.49 | 13.56 |
+| 44 | unsigned | 0.001701 | 16.13 | 16.92 |
+| 44 | 7 | 0.005869 | 11.96 | 13.36 |
+
+For generation seed 42, original HMT and sign seed 3 both showed the cat facing the camera. Sign seed 7 recovered the rear view in frames 1, 17 and 33, gaining 2.60 dB on frame 1 and 1.65 dB on the video over original HMT. Tail motion and background still differ. With generation seed 44, original HMT preserved the front view. Switching to sign seed 7 cost 4.17 dB on frame 1 and 3.56 dB on the video. Sign seed 7 again produced a rear view, opposite to BF16. Selecting signs on a single example did not reliably preserve orientation across seeds.
+
+The image shows frames 1, 17 and 33 from left to right. The video shows generation seed 42 above seed 44. Each row compares BF16, original HMT and sign seed 7.
+
+![Frames 1, 17, 33](media/rank.jpg)
+
+[CFG scores](probe.csv) · [PSNR](validation.csv) · [MP4](media/rank.mp4)
+
+```bash
+script=examples/dual_scale/w4a4.py
+python "$script" wan "$WAN" bf16 bf16 --scene garden
+for n in 1 2 3 4 5 6 7 8; do
+    python "$script" wan "$WAN" dual dual --scene garden --hmt all --sign-seed "$n" --probe-only
+done
+python "$script" wan "$WAN" dual dual --scene garden --hmt all --probe-only
+for n in 7 3; do
+    python "$script" wan "$WAN" dual dual --scene garden --hmt all --sign-seed "$n"
+done
+python "$script" wan "$WAN" bf16 bf16 --scene garden --seed 44
+python "$script" wan "$WAN" dual dual --scene garden --hmt all --seed 44
+python "$script" wan "$WAN" dual dual --scene garden --hmt all --sign-seed 7 --seed 44
 ```
 
 ### HMT scope on the boxing prompt
