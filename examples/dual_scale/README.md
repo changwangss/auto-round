@@ -24,9 +24,10 @@ MMLU gained 280 net correct answers, the largest improvement. PIQA gained only t
 |---|---:|---:|---:|---:|---:|
 | BF16 | 82.63% | 81.99% | 80.77% | 92.87% | 84.57% |
 | MXFP4 + AWQ | 81.02% | 80.52% | 77.96% | 87.11% | 81.65% |
-| Dual MXFP4 + AWQ | 81.64% | 80.90% | 79.18% | 91.81% | 83.38% |
+| Dual MXFP4 128 + AWQ | 81.64% | 80.90% | 79.18% | 91.81% | 83.38% |
+| Dual MXFP4 512 + AWQ | 81.33% | 80.20% | 78.27% | 91.13% | 82.73% |
 
-With AWQ on both sides of the comparison, dual-scale W4A4 led standard W4A4 by 1.73 percentage points on average. AWQ changed the dual-scale mean by +0.61 points and the standard mean by −0.12 points. [Results and reproduction](AWQ.md)
+With AWQ, dual 512 averaged 82.73%, a difference of +1.08 percentage points versus standard MXFP4 and -0.65 points versus dual 128. [Results and reproduction](AWQ.md)
 
 ## 1. Online quantization
 
@@ -41,6 +42,7 @@ These calibration-free tests use weight MSE search at load time and dynamic acti
 
 | Comparison | Status | Findings and open questions |
 |---|---|---|
+| MXFP4 + AWQ vs. dual + AWQ | [W4A4 complete](AWQ.md) | Qwen3-32B results cover standard MXFP4, dual 128 and dual 512. |
 | MXFP4 + AutoRound vs. dual + AutoRound | Partial | [Wan2.2 dual W4A16 calibration](EARLY.md) improved mean PSNR over three seeds. A matched W4A4 comparison is pending. |
 | MXFP4 + SmoothQuant vs. dual + SmoothQuant | Planned | For W4A4, match the calibration data, smoothing policy and activation format. |
 | MXFP4 + HMT vs. dual + HMT | [W4A4 complete](HMT.md) | Full HMT improved dual-scale PSNR on both Wan prompts and increased Qwen3 perplexity for both formats. See [garden first-frame alignment](HMT.md#garden-first-frame-alignment) for the signed HMT trials. |

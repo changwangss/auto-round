@@ -147,10 +147,12 @@ def main():
     parser.add_argument("--down-only", action="store_true", help="Use dual scales only for FFN down projections")
     args = parser.parse_args()
     group = -1 if args.outer_group == "tensor" else int(args.outer_group)
-    if (group != 128 or args.down_only) and (args.format != "dual_dual" or args.awq):
-        parser.error("Granularity and selective runs use dual_dual without AWQ")
+    if (group != 128 or args.down_only) and args.format != "dual_dual":
+        parser.error("Granularity and selective runs require dual_dual")
     if args.awq and args.format not in ("mx_mx", "dual_dual"):
         parser.error("AWQ requires mx_mx or dual_dual")
+    if args.awq and (args.down_only or group not in (128, 512)):
+        parser.error("Dual AWQ supports all projections with groups of 128 or 512")
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     os.environ["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
     import lm_eval
@@ -176,12 +178,16 @@ def main():
     if args.awq:
         from qwen_awq import fold
 
-        print("AWQ blocks", lm.model.apply_model(lambda m: fold(m, args.awq, weight)))
+        scale_format = "g512" if group == 512 else weight
+        print("AWQ blocks", lm.model.apply_model(lambda m: fold(m, args.awq, scale_format)))
     if weight != "bf16":
         print("Quantized projections", lm.model.apply_model(lambda m: configure(m, weight, act, group, args.down_only)))
-    folder = args.output / (f"awq_{weight}" if args.awq else args.format)
-    if group != 128 or args.down_only:
+    if args.awq:
+        folder = args.output / f"awq_{scale_format}"
+    elif group != 128 or args.down_only:
         folder = args.output / (("down" if args.down_only else "g") + args.outer_group)
+    else:
+        folder = args.output / args.format
     folder.mkdir(parents=True, exist_ok=True)
     for task in args.tasks.split(","):
         result = lm_eval.simple_evaluate(

@@ -16,7 +16,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 from transformers import AutoModel, AutoTokenizer
-from w4a4 import activation, quantize
+from w4a4 import quantize
 
 
 @torch.no_grad()
@@ -71,7 +71,7 @@ def collect(name, arrow, folder):
 
 
 @torch.no_grad()
-def search(weight, mean, x, dual):
+def search(weight, mean, x, group):
     w = weight.float().abs().reshape(-1, 32)
     wm = (w / (w.amax(1, keepdim=True) + 1e-6)).reshape_as(weight).mean(0)
     del w
@@ -84,10 +84,10 @@ def search(weight, mean, x, dual):
     loss = []
     q = torch.empty_like(weight)
     for scale in grid:
-        inp = activation((x.float() / scale).to(x.dtype), dual)
+        inp = quantize((x.float() / scale).to(x.dtype), group, 0).decode().to(x.dtype)
         for src, dst in zip(weight.split(1024), q.split(1024)):
             scaled = (src.float() * scale).to(weight.dtype)
-            dst.copy_(quantize(scaled, 128 if dual else 0, 8).decode())
+            dst.copy_(quantize(scaled, group, 8).decode())
         loss.append(((inp @ q.T).float() - target.float()).square().mean())
     loss = torch.stack(loss)
     assert torch.isfinite(loss).all()
@@ -97,6 +97,7 @@ def search(weight, mean, x, dual):
 
 @torch.no_grad()
 def calibrate(model, folder, fmt):
+    group = {"mx": 0, "dual": 128, "g512": 512}[fmt]
     index = json.loads((model / "model.safetensors.index.json").read_text())["weight_map"]
 
     def read(name):
@@ -118,7 +119,7 @@ def calibrate(model, folder, fmt):
             keys = [f"model.layers.{i}.{k}.weight" for k in suffixes]
             weight = torch.cat([read(k) for k in keys])
             mean, x = torch.load(folder / f"{i}_{part}.pt", map_location="cuda", weights_only=True)
-            s, best, errors = search(weight, mean, x, fmt == "dual")
+            s, best, errors = search(weight, mean, x, group)
             assert torch.isfinite(s).all() and (s > 0).all()
             results[part] = dict(index=best, loss=errors)
             scales[part] = s.cpu()
@@ -150,7 +151,7 @@ def fold(model, folder, fmt):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path, help="Local BF16 Qwen3-32B model directory")
-    parser.add_argument("stage", choices=["collect", "mx", "dual"])
+    parser.add_argument("stage", choices=["collect", "mx", "dual", "g512"], help="dual uses K=128 and g512 uses K=512")
     parser.add_argument("--folder", type=Path, default=Path("awq"))
     parser.add_argument("--arrow", type=Path, help="Optional Pile-10k training Arrow file")
     args = parser.parse_args()
