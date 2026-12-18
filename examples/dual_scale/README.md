@@ -18,6 +18,16 @@ MMLU gained 280 net correct answers, the largest improvement. PIQA gained only t
 
 [Paired counts](qwen32_tasks.csv) · [Protocol and other comparisons](W4A4.md#qwen3-32b-task-accuracy)
 
+### Qwen3-32B with AWQ
+
+| Format | HellaSwag | PIQA | MMLU | GSM8K | Mean |
+|---|---:|---:|---:|---:|---:|
+| BF16 | 82.63% | 81.99% | 80.77% | 92.87% | 84.57% |
+| MXFP4 + AWQ | 81.02% | 80.52% | 77.96% | 87.11% | 81.65% |
+| Dual MXFP4 + AWQ | 81.64% | 80.90% | 79.18% | 91.81% | 83.38% |
+
+With AWQ on both sides of the comparison, dual-scale W4A4 led standard W4A4 by 1.73 percentage points on average. AWQ changed the dual-scale mean by +0.61 points and the standard mean by −0.12 points. [Results and reproduction](AWQ.md)
+
 ## 1. Online quantization
 
 | Comparison | Status | Key result |

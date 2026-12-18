@@ -77,7 +77,10 @@ def main():
     parser.add_argument("format", choices=("bf16_bf16", "mx_mx", "mx_dual", "dual_dual", "dual_mx"))
     parser.add_argument("--tasks", default="piqa,hellaswag,gsm8k,mmlu")
     parser.add_argument("--output", type=Path, default=Path("results"))
+    parser.add_argument("--awq", type=Path, help="Qwen3-32B scales produced by qwen_awq.py")
     args = parser.parse_args()
+    if args.awq and args.format not in ("mx_mx", "dual_dual"):
+        parser.error("AWQ requires mx_mx or dual_dual")
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     os.environ["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
     import lm_eval
@@ -100,9 +103,13 @@ def main():
         attention_backend="FLASH_ATTN",
     )
     weight, act = args.format.split("_")
+    if args.awq:
+        from qwen_awq import fold
+
+        print("AWQ blocks", lm.model.apply_model(lambda m: fold(m, args.awq, weight)))
     if weight != "bf16":
         print("Quantized projections", lm.model.apply_model(lambda m: configure(m, weight, act)))
-    folder = args.output / args.format
+    folder = args.output / (f"awq_{weight}" if args.awq else args.format)
     folder.mkdir(parents=True, exist_ok=True)
     for task in args.tasks.split(","):
         result = lm_eval.simple_evaluate(

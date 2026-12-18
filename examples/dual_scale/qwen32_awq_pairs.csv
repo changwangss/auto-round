@@ -1,0 +1,13 @@
+task,run,baseline,wins,losses,delta_pp
+hellaswag,awq_mx,mx_mx,371,308,0.627365066719777
+hellaswag,awq_dual,dual_dual,323,275,0.4779924317864967
+hellaswag,awq_dual,awq_mx,322,260,0.6174068910575583
+piqa,awq_mx,mx_mx,99,88,0.5984766050054406
+piqa,awq_dual,dual_dual,82,66,0.8705114254624592
+piqa,awq_dual,awq_mx,83,76,0.3808487486398259
+mmlu,awq_mx,mx_mx,1010,812,1.4100555476427858
+mmlu,awq_dual,dual_dual,737,648,0.6338128471727674
+mmlu,awq_dual,awq_mx,837,666,1.217775245691497
+gsm8k,awq_mx,mx_mx,78,119,-3.10841546626232
+gsm8k,awq_dual,dual_dual,64,58,0.45489006823351025
+gsm8k,awq_dual,awq_mx,115,53,4.700530705079606
