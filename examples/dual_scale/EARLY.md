@@ -1,12 +1,12 @@
 # Wan2.2 · High-noise expert calibration
 
-[中文](EARLY_CN.md) · [Video metrics](early_scores.csv) · [All 40 blocks](early_loss.csv) · [Iteration study](budget.csv)
+[Evaluation plan](README.md) · [中文](EARLY_CN.md) · [Video metrics](early_scores.csv) · [All 40 blocks](early_loss.csv) · [Iteration study](budget.csv)
 
 ## Experimental design
 
 This study evaluates how timestep selection affects calibration of the high-noise expert.
 Both experts use dual-scale MXFP4 with groups of 128. The low-noise expert retains its MSE-optimized weights throughout.
-Run labels A–E refer to this study and differ from those in the [expert precision ablation](README.md).
+Run labels A–E refer to this study and differ from those in the [expert precision ablation](W4A16.md).
 
 Run B uses the scheduler's native eight-step sequence, of which three steps invoke the high-noise expert.
 Runs C–E preserve the 40-step sequence. C samples the first eight steps, D samples all 13 high-noise steps uniformly,
@@ -71,3 +71,15 @@ for case in garden boxing; do
 done
 python examples/dual_scale/budget.py "$MODEL" calibration/budget.json
 ```
+
+## Calibration across seeds
+
+We repeated schedule E on seeds 42, 43 and 44. Each entry is the mean of three PSNR measurements in dB against the BF16 video for the same prompt and seed. [Per-seed results](offline.csv)
+
+| Dual-scale W4A16 | Rounding / scale learning rate | Garden | Boxing |
+|---|---|---:|---:|
+| Weight MSE search only | — | 13.832 | 11.754 |
+| 3 manual prompts | 0.01 / 0.001 | 13.847 | 12.114 |
+| 16 OpenS2V captions | 0.002 / 0.0002 | **14.832** | **13.011** |
+
+The OpenS2V configuration improved PSNR in all six matched comparisons against the uncalibrated dual baseline. It changed both the prompts and learning rates. Repeated calibration at seed 42 produced slightly different videos, so small differences need replication. A matched standard MXFP4 calibration run is still needed to isolate the benefit of the outer scale.
