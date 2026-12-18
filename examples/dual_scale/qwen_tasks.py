@@ -9,26 +9,34 @@ import torch
 import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
-from w4a4 import activation, quantize
+from w4a4 import quantize
+
+from auto_round.data_type.dual_scale import _round
 
 
 @triton.jit
-def kernel(X, Y, DUAL: tl.constexpr):
+def kernel(X, Y, GLOBAL, GROUP: tl.constexpr):
     off = tl.program_id(0) * 1024 + tl.arange(0, 1024)
-    v = tl.reshape(tl.load(X + off).to(tl.float32), (8, 4, 32))
+    G: tl.constexpr = GROUP if GROUP > 0 else 128
+    v = tl.reshape(tl.load(X + off).to(tl.float32), (1024 // G, G // 32, 32))
     a = tl.abs(v)
     peak = tl.max(a, 2) * (1.0 / 6.0)
-    if DUAL:
+    if GROUP == -1:
+        shared = tl.load(GLOBAL)
+        p = libdevice.div_rn(peak, shared + tl.full((1024 // G, G // 32), 0.0, tl.float32))
+    elif GROUP > 0:
         outer = tl.max(peak, 1)
         outer = tl.where(outer > 0, outer, 1.0)
-        p = libdevice.div_rn(peak, outer[:, None] + tl.full((8, 4), 0.0, tl.float32))
+        p = libdevice.div_rn(peak, outer[:, None] + tl.full((1024 // G, G // 32), 0.0, tl.float32))
     else:
         p = peak
     e = tl.maximum(-127.0, tl.minimum(127.0, tl.ceil(tl.log2(tl.where(p > 0, p, 1.0)))))
     s = tl.exp2(e)
-    if DUAL:
+    if GROUP == -1:
+        s = s * shared
+    elif GROUP > 0:
         s = s * outer[:, None]
-    x = libdevice.div_rn(a, s[:, :, None] + tl.full((8, 4, 32), 0.0, tl.float32))
+    x = libdevice.div_rn(a, s[:, :, None] + tl.full((1024 // G, G // 32, 32), 0.0, tl.float32))
     q = tl.where(
         x < 2.0,
         libdevice.rint(2.0 * x) * 0.5,
@@ -38,37 +46,89 @@ def kernel(X, Y, DUAL: tl.constexpr):
     tl.store(Y + off, tl.reshape(y, (1024,)))
 
 
-def qdq(x, dual):
-    assert x.shape[-1] % 128 == 0 and x.numel() % 1024 == 0 and x.dtype == torch.bfloat16, (x.shape, x.dtype)
+def qdq(x, group):
+    assert x.shape[-1] % max(group, 32) == 0 and x.numel() % 1024 == 0 and x.dtype == torch.bfloat16, (x.shape, x.dtype)
     x = x.contiguous()
     y = torch.empty_like(x)
-    kernel[(x.numel() // 1024,)](x, y, dual, num_warps=4)
+    if group == -1:
+        peak = x.abs().amax().float() / 6
+        shared = torch.where(peak > 0, peak, 1.0)
+    else:
+        shared = x
+    kernel[(x.numel() // 1024,)](x, y, shared, group, num_warps=4)
     return y
 
 
-def configure(model, weight, act):
-    """Rotate no layers. QKV and gate/up share inputs and are fused in vLLM."""
-    layers = [
-        m for k, m in model.named_modules() if k.split(".")[-1] in ("qkv_proj", "o_proj", "gate_up_proj", "down_proj")
-    ]
-    if len(layers) != 4 * len(model.model.layers):
+def fixed_outer(rows, s):
+    x = rows.float().reshape(-1, 32)
+    a = x.abs()
+    exponent = (a.amax(1, keepdim=True) / 6 / s).log2().ceil().clamp(-127, 127)
+    scale = s * torch.exp2(exponent)
+    z = a / scale
+    lo = _round(z * 2) * (scale * 0.5)
+    hi = _round(z) * scale
+    le = (a - lo).square().sum(-1, keepdim=True)
+    he = (a - hi).square().sum(-1, keepdim=True)
+    use = (le < he) & (exponent > -127)
+    return torch.where(use, lo, hi).copysign_(x).reshape_as(rows), torch.where(use, le, he).sum()
+
+
+@torch.no_grad()
+def tensor_qdq(weight, chunk=1024):
+    """Fit one FP32 scale over the whole matrix even when it is processed in tiles."""
+    peak = weight.abs().amax().float() / 6
+    initial = torch.where(peak > 0, peak, 1.0)
+    candidates = torch.cat((initial.view(1), initial.new_tensor([2 ** (i / 8) for i in range(8)])))
+    costs = []
+    for s in candidates.unbind():
+        costs.append(torch.stack([fixed_outer(rows, s)[1] for rows in weight.split(chunk)]).sum())
+    best = candidates[torch.stack(costs).argmin()]
+    for rows in weight.split(chunk):
+        rows.copy_(fixed_outer(rows, best)[0])
+    return best
+
+
+def projection_groups(name, weight, act, group, down_only):
+    """Return weight and activation K groups for a fused vLLM projection."""
+    if down_only and not name.endswith("down_proj"):
+        return 0, 0
+    return group if weight == "dual" else 0, group if act == "dual" else 0
+
+
+def configure(model, weight, act, group=128, down_only=False):
+    """Apply per-projection W4A4 simulation before the first task."""
+    names = ("qkv_proj", "o_proj", "gate_up_proj", "down_proj")
+    groups = {
+        m: projection_groups(k, weight, act, group, down_only)
+        for k, m in model.named_modules()
+        if k.split(".")[-1] in names
+    }
+    blocks = len(model.model.layers)
+    if len(groups) != 4 * blocks:
         raise ValueError("Expected four fused projections per Qwen3 decoder layer")
-    dual = act == "dual"
-    for width in {m.weight.shape[-1] for m in layers}:
+    if down_only and sum(v != (0, 0) for v in groups.values()) != blocks:
+        raise ValueError("Expected exactly one dual down projection per block")
+    for width, g in {(m.weight.shape[-1], ag) for m, (_, ag) in groups.items()}:
         if width % 1024:
-            raise ValueError("This reference kernel requires widths divisible by 1024")
+            raise ValueError("The activation kernel requires widths divisible by 1024")
         x = torch.randn((128, width), device="cuda", dtype=torch.bfloat16)
-        torch.testing.assert_close(qdq(x, dual), activation(x, dual), rtol=0, atol=0)
+        x[0] = 0
+        x[1, ::32] = 6
+        x[2, :32] = 0
+        torch.testing.assert_close(qdq(x, g), quantize(x, g, 0).decode().to(x.dtype), rtol=0, atol=0)
 
     def hook(module, args):
-        return (qdq(args[0], dual), *args[1:])
+        return (qdq(args[0], groups[module][1]), *args[1:])
 
     with torch.inference_mode():
-        for layer in layers:
-            for chunk in layer.weight.split(1024):
-                chunk.copy_(quantize(chunk, 128 if weight == "dual" else 0, 8).decode())
+        for layer, (wg, _) in groups.items():
+            if wg == -1:
+                tensor_qdq(layer.weight)
+            else:
+                for chunk in layer.weight.split(1024):
+                    chunk.copy_(quantize(chunk, wg, 8).decode())
             layer.register_forward_pre_hook(hook)
-    return len(layers)
+    return len(groups)
 
 
 def main():
@@ -78,7 +138,17 @@ def main():
     parser.add_argument("--tasks", default="piqa,hellaswag,gsm8k,mmlu")
     parser.add_argument("--output", type=Path, default=Path("results"))
     parser.add_argument("--awq", type=Path, help="Qwen3-32B scales produced by qwen_awq.py")
+    parser.add_argument(
+        "--outer-group",
+        choices=("128", "256", "512", "tensor"),
+        default="128",
+        help="FP32 scale granularity for dual weights and activations",
+    )
+    parser.add_argument("--down-only", action="store_true", help="Use dual scales only for FFN down projections")
     args = parser.parse_args()
+    group = -1 if args.outer_group == "tensor" else int(args.outer_group)
+    if (group != 128 or args.down_only) and (args.format != "dual_dual" or args.awq):
+        parser.error("Granularity and selective runs use dual_dual without AWQ")
     if args.awq and args.format not in ("mx_mx", "dual_dual"):
         parser.error("AWQ requires mx_mx or dual_dual")
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
@@ -108,8 +178,10 @@ def main():
 
         print("AWQ blocks", lm.model.apply_model(lambda m: fold(m, args.awq, weight)))
     if weight != "bf16":
-        print("Quantized projections", lm.model.apply_model(lambda m: configure(m, weight, act)))
+        print("Quantized projections", lm.model.apply_model(lambda m: configure(m, weight, act, group, args.down_only)))
     folder = args.output / (f"awq_{weight}" if args.awq else args.format)
+    if group != 128 or args.down_only:
+        folder = args.output / (("down" if args.down_only else "g") + args.outer_group)
     folder.mkdir(parents=True, exist_ok=True)
     for task in args.tasks.split(","):
         result = lm_eval.simple_evaluate(

@@ -50,17 +50,19 @@ HMT requires no calibration data. Only the weights can be rotated ahead of time.
 
 ## 3. Scale granularity
 
-Each group of 32 values along K shares one E8M0 scale. The table varies the additional FP32 scale. Storage excludes alignment and padding.
+**Dual 512 across all projections** scored 82.90% on average, 1.13 percentage points above standard MXFP4. Its outer scales use one quarter of the storage required by dual 128. The 0.13-point difference in mean accuracy does not establish an accuracy advantage over 128 from this single run.
 
-| Outer scale | Bits per weight | [Single-projection NMSE](results.csv) ↓ | End-to-end coverage |
-|---|---:|---:|---|
-| None (standard MXFP4) | 4.25 | 0.011964 | Both models |
-| Per tensor | 4.25 + 32/N | 0.011516 | Pending |
-| Per 128 | 4.50 | 0.009765 | Both models |
-| Per 256 | 4.375 | 0.010299 | Pending |
-| Per 512 | 4.3125 | Pending | Pending |
+| W4A4 setup | Extra weight storage | HellaSwag | PIQA | MMLU | GSM8K | Mean | vs. standard (pp) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| BF16 | — | 82.63% | 81.99% | 80.77% | 92.87% | 84.57% | — |
+| Standard MXFP4 | 0% | 80.39% | 79.92% | 76.55% | 90.22% | 81.77% | — |
+| Dual 128 | 5.88% | 81.16% | 80.03% | 78.54% | 91.36% | 82.77% | +1.00 |
+| Dual 256 | 2.94% | 81.20% | 79.76% | 78.73% | 91.13% | 82.70% | +0.93 |
+| Dual 512 | 1.47% | 81.21% | 80.47% | 78.41% | 91.51% | 82.90% | +1.13 |
+| Dual per tensor | <0.001% | 80.74% | 79.16% | 77.83% | 89.99% | 81.93% | +0.16 |
+| Dual 128 on down only | 1.58% | 80.83% | 79.98% | 77.62% | 91.89% | 82.58% | +0.81 |
 
-N is the number of weights in the tensor. The [single-layer study](W4A16.md) covers the first high-noise self-attention query projection in Wan2.2. The best group size for deployment is still open.
+[Scores, storage estimates and reproduction](GRANULARITY.md) · [Wan2.2 single-projection error](W4A16.md) · [Measurements](results.csv)
 
 ## 4. Model validation
 
