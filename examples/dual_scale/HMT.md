@@ -40,13 +40,47 @@ In an [earlier W4A16 probe](projection_probe.csv), restoring each self-attention
 
 ### Subject orientation on the garden prompt
 
-**None of the four dual-scale configurations reproduced the rear view of the BF16 cat.** The [dual-scale comparison](media/garden-dual-only.mp4) shows BF16 followed by W4A4 dual with no HMT, full HMT, V only, then V and output. All use seed 42.
+**None of the four original dual-scale configurations reproduced the rear view of the BF16 cat.** The [dual-scale comparison](media/garden-dual-only.mp4) shows BF16 followed by W4A4 dual with no HMT, full HMT, V only, then V and output. All use seed 42.
 
 ![BF16 next to four dual-scale W4A4 variants](media/garden-dual-only.webp)
 
 [Three-way video](media/garden-bf16-all-vo.mp4) with BF16 on the left, standard MXFP4 with full HMT in the center and standard MXFP4 with high-noise V and output HMT on the right. Rows show frames 1, 17 and 33. The center and right videos differ by only 0.026 dB, yet the cat faces opposite directions. Standard W4A4 without HMT also preserved the rear view. These are independent generations.
 
 ![The camera sees the back of the cat on the left and right, and its face in the center](media/orientation.jpg)
+
+### Garden first-frame alignment
+
+The garden prompt, generation seed 42, original 30-step schedule and 33-frame length are fixed. Frame 1 is the first decoded image before video compression. Orientation is assessed visually. PSNR is in dB.
+
+| Configuration | Step 10 latent NMSE | Frame 1 PSNR | Video PSNR | Frame 1 orientation |
+|---|---:|---:|---:|---|
+| Dual | 0.006810 | 12.52 | 13.31 | front |
+| Dual HMT | 0.003420 | 14.29 | 15.75 | front |
+| BF16 prefix (1), then dual HMT | 0.001487 | 17.13 | 17.89 | rear |
+| BF16 prefix (3), then dual HMT | 0.000925 | 17.22 | 18.96 | rear |
+| Dual HMT, sign seed 1 | 0.002561 | 15.75 | 16.01 | rear |
+| Dual HMT, sign seed 2 | 0.003224 | 16.16 | 16.31 | front |
+
+Keeping both CFG branches in BF16 for the first denoising step restored the rear view and improved frame 1 by 2.84 dB over dual HMT. Extending the BF16 prefix to three steps added 0.10 dB on frame 1 and 1.08 dB over the video. The cat still faces away in frames 17 and 33 in both runs. Flowers, tail position and gait differ from the reference. Both runs require BF16 weights at inference.
+
+The all-dual trials use a separate random ±1 sign per input channel in each high-noise linear layer. We apply the same fixed signs to weights and activations before HMT, leaving low-noise HMT unchanged. The sign seed is independent of the generation seed. This paired transformation preserves the linear operation in exact arithmetic and changes rounding errors after quantization. These observations cover one prompt and one generation seed.
+
+**Sign seed 1 restored the rear view with dual-scale W4A4 throughout**, including frames 17 and 33. Sign seed 2 scored higher on frame 1 PSNR but produced a front view. PSNR alone cannot select the transform for this task. Sign seed 3 was interrupted before inference and is excluded. The video shows BF16, dual, dual HMT, sign seed 1 and a one-step BF16 prefix followed by dual HMT, from left to right.
+
+![Frame 1](media/align-first.jpg)
+
+[MP4](media/align.mp4) · [CSV](first_align.csv)
+
+```bash
+script=examples/dual_scale/w4a4.py
+python "$script" wan "$WAN" bf16 bf16 --scene garden
+for n in 1 3; do
+    python "$script" wan "$WAN" dual dual --scene garden --hmt all --bf16-steps "$n"
+done
+for n in 1 2; do
+    python "$script" wan "$WAN" dual dual --scene garden --hmt all --sign-seed "$n"
+done
+```
 
 ### HMT scope on the boxing prompt
 

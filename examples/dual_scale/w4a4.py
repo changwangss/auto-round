@@ -32,7 +32,7 @@ def select_hmt(scope, expert, name):
     return name.endswith(".attn1.to_v") or (scope == "high-vo" and name.endswith(".attn1.to_out.0"))
 
 
-def prepare(blocks, weight, act, hmt=None):
+def prepare(blocks, weight, act, hmt=None, sign_seed=None):
     """Apply the same orthogonal rotation before quantizing each linear input and weight."""
     matrix = None
     if hmt:
@@ -42,7 +42,15 @@ def prepare(blocks, weight, act, hmt=None):
         matrix = deterministic_hadamard_matrix(128, device).float()
         torch.testing.assert_close(matrix @ matrix.T, torch.eye(128, device=device), atol=1e-5, rtol=1e-5)
 
-    def rotate(x):
+    signs = {}
+    if sign_seed is not None:
+        if not hmt:
+            raise ValueError("Sign flips require HMT")
+        rng = torch.Generator(device=device).manual_seed(sign_seed)
+
+    def rotate(x, layer):
+        if layer in signs:
+            x = x * signs[layer]
         if matrix is None:
             return x
         if x.shape[-1] % 128:
@@ -52,7 +60,7 @@ def prepare(blocks, weight, act, hmt=None):
     rotated_layers = set()
 
     def hook(module, args):
-        x = rotate(args[0]) if module in rotated_layers else args[0]
+        x = rotate(args[0], module) if module in rotated_layers else args[0]
         return (x if act == "bf16" else activation(x, act == "dual"), *args[1:])
 
     for expert, block in enumerate(blocks):
@@ -62,9 +70,15 @@ def prepare(blocks, weight, act, hmt=None):
             selected = select_hmt(hmt, expert, name)
             if selected:
                 rotated_layers.add(layer)
+                if sign_seed is not None and expert == 0:
+                    signs[layer] = (
+                        torch.randint(2, (layer.in_features,), generator=rng, device=device, dtype=layer.weight.dtype)
+                        * 2
+                        - 1
+                    )
             if weight != "bf16" or selected:
                 for rows in layer.weight.split(1024):
-                    rotated = rotate(rows) if selected else rows
+                    rotated = rotate(rows, layer) if selected else rows
                     rows.copy_(
                         rotated if weight == "bf16" else quantize(rotated, 128 if weight == "dual" else 0, 8).decode()
                     )
@@ -102,7 +116,12 @@ def wan(args):
     from diffusers.utils import export_to_video
 
     pipe = WanPipeline.from_pretrained(args.model, torch_dtype=torch.bfloat16).to("cuda")
-    prepare([pipe.transformer.blocks, pipe.transformer_2.blocks], args.weight, args.act, args.hmt)
+
+    def quantize_blocks():
+        prepare([pipe.transformer.blocks, pipe.transformer_2.blocks], args.weight, args.act, args.hmt, args.sign_seed)
+
+    if not args.bf16_steps:
+        quantize_blocks()
     pipe.vae.float()
     card = (Path(args.model) / "README.md").read_text()
     cases = [
@@ -128,6 +147,10 @@ def wan(args):
     run = f"{args.weight}_{args.act}"
     if args.hmt:
         run = f"hmt_{args.hmt}_{run}"
+    if args.bf16_steps:
+        run += f"_warm{args.bf16_steps}"
+    if args.sign_seed is not None:
+        run += f"_sign{args.sign_seed}"
     out = args.output / run
     out.mkdir(parents=True, exist_ok=True)
     for name, pos, neg, height, width, frames, steps in cases:
@@ -138,10 +161,17 @@ def wan(args):
         first = []
         step = pipe.scheduler.step
 
+        completed = 0
+
         def capture(pred, *inputs, **kwargs):
+            nonlocal completed
             if not first:
                 first.append(pred.float().cpu().numpy())
-            return step(pred, *inputs, **kwargs)
+            result = step(pred, *inputs, **kwargs)
+            completed += 1
+            if completed == args.bf16_steps:
+                quantize_blocks()
+            return result
 
         pipe.scheduler.step = capture
         try:
@@ -167,6 +197,7 @@ def wan(args):
             y = np.load(ref / f"{name}_cfg.npy")
             diff = rgb - np.load(ref / f"{name}.npy", mmap_mode="r")
             nmse = np.square(first[0] - y).sum(dtype=np.float64) / np.square(y).sum(dtype=np.float64)
+            print("Frame 1 PSNR (dB)", -10 * np.log10(np.square(diff[0]).mean(dtype=np.float64)))
             print(run, name, -10 * np.log10(np.square(diff).mean(dtype=np.float64)), nmse)
 
 
@@ -186,7 +217,14 @@ if __name__ == "__main__":
     parser.add_argument("--scene", choices=["both", "garden", "boxing"], default="both", help="Wan prompt selection")
     parser.add_argument("--test", type=Path, help="WikiText-2 raw test parquet")
     parser.add_argument("--output", type=Path, default=Path("wan-results"))
+    parser.add_argument("--bf16-steps", type=int, default=0, help="Quantize after this many original garden steps")
+    parser.add_argument("--sign-seed", type=int, help="Seed for high-noise expert per-layer input signs before HMT")
     args = parser.parse_args()
+    if args.bf16_steps or args.sign_seed is not None:
+        if (args.task, args.scene, args.hmt, args.weight, args.act) != ("wan", "garden", "all", "dual", "dual"):
+            parser.error("Alignment runs require wan, dual dual, --scene garden and --hmt all")
+        if not 0 <= args.bf16_steps < 30:
+            parser.error("BF16 prefix must be between 0 and 29 steps")
     if args.task == "qwen" and args.hmt in ("high-v", "high-vo"):
         parser.error("Selective self-attention HMT requires Wan")
     if args.task == "qwen" and args.test is None:

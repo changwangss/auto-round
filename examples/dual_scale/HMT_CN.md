@@ -40,13 +40,47 @@
 
 ### 花园猫的朝向
 
-**四种双级方案都没有恢复 BF16 的背面视角。** [双级方案单独对比](media/garden-dual-only.mp4)从左到右为 BF16、无 HMT、全层 HMT、仅 V、V 与输出投影。四种双级配置均使用 W4A4，种子为 42。
+**最初四种双级方案都没有恢复 BF16 的背面视角。** [双级方案单独对比](media/garden-dual-only.mp4)从左到右为 BF16、无 HMT、全层 HMT、仅 V、V 与输出投影。四种双级配置均使用 W4A4，种子为 42。
 
 ![BF16 与四种双级 W4A4 方案](media/garden-dual-only.webp)
 
 [三栏同步视频](media/garden-bf16-all-vo.mp4)从左到右为 BF16、标准 MXFP4 全层 HMT、标准 MXFP4 仅高噪声 V 与输出投影 HMT。下图依次为第 1、17、33 帧。中列与右列的 PSNR 只差 0.026 dB，猫的朝向却不同。原始标准 W4A4 不加 HMT 也保留了背向镜头的姿态。这里比较的是不同配置分别生成的结果。
 
 ![BF16 与两种 HMT 范围下的花园猫朝向](media/orientation.jpg)
+
+### 花园猫首帧对齐
+
+固定花园猫提示词、生成种子 42、原始 30 步采样和 33 帧视频。首帧取 VAE 解码后、视频压缩前的第一张图。朝向由人工检查。PSNR 单位为 dB。
+
+| 配置 | 第 10 步 latent NMSE | 首帧 PSNR | 视频 PSNR | 首帧朝向 |
+|---|---:|---:|---:|---|
+| 双级 | 0.006810 | 12.52 | 13.31 | 正面 |
+| 双级 HMT | 0.003420 | 14.29 | 15.75 | 正面 |
+| 前 1 步 BF16，后续双级 HMT | 0.001487 | 17.13 | 17.89 | 背面 |
+| 前 3 步 BF16，后续双级 HMT | 0.000925 | 17.22 | 18.96 | 背面 |
+| 双级 HMT，符号种子 1 | 0.002561 | 15.75 | 16.01 | 背面 |
+| 双级 HMT，符号种子 2 | 0.003224 | 16.16 | 16.31 | 正面 |
+
+只将第 1 个去噪步的正负分支保留为 BF16，就恢复了背向镜头的姿态。相对全程双级 HMT，首帧提高 2.84 dB。前 3 步保留 BF16 后，首帧再提高 0.10 dB，整段视频再提高 1.08 dB。两组在第 17 和 33 帧仍然背向镜头。花丛、尾巴和步态与参考仍有差异。两组均需在推理时使用 BF16 权重。
+
+全程双级的另一组实验在高噪声专家每个线性层的输入通道上生成固定的随机 ±1 符号。权重与激活在 HMT 前乘相同的符号，低噪声专家保持原始 HMT。符号种子独立于视频种子。未量化时，配对变换保持线性运算结果。量化后，不同的符号会改变舍入误差。这里仅评估一个提示词和一个生成种子。
+
+**全程双级 W4A4 在符号种子 1 下恢复了背影**，第 17 和 33 帧也保持了朝向。符号种子 2 的首帧 PSNR 更高，但猫面向镜头。不能仅靠 PSNR 选择变换。符号种子 3 在推理前中断，未纳入统计。视频从左至右为 BF16、双级、双级 HMT、符号种子 1、首步 BF16 后切换双级 HMT。
+
+![Frame 1](media/align-first.jpg)
+
+[MP4](media/align.mp4) · [CSV](first_align.csv)
+
+```bash
+script=examples/dual_scale/w4a4.py
+python "$script" wan "$WAN" bf16 bf16 --scene garden
+for n in 1 3; do
+    python "$script" wan "$WAN" dual dual --scene garden --hmt all --bf16-steps "$n"
+done
+for n in 1 2; do
+    python "$script" wan "$WAN" dual dual --scene garden --hmt all --sign-seed "$n"
+done
+```
 
 ### 拳击猫的分层对照
 
