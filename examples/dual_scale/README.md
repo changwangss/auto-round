@@ -2,7 +2,22 @@
 
 [中文](README_CN.md) · [W4A16](W4A16.md) · [W4A4](W4A4.md) · [AutoRound calibration](EARLY.md)
 
-Does an extra FP32 scale improve accuracy enough to justify storing it? **The clearest gain so far is on Qwen3-8B activations.** With standard MXFP4 weights, changing only the activation scale reduced WikiText-2 perplexity from 10.995 to 10.477. Wan2.2 results depend on the scene.
+## Qwen3-32B with dual scales on both weights and activations
+
+Both runs use 4-bit weights and activations. Standard MXFP4 uses one E8M0 scale per 32 values. Dual-scale MXFP4 adds one FP32 scale per 128 values on both sides. Neither run uses calibration or HMT.
+
+| Metric | BF16 | Standard MXFP4 W4A4 | Dual-scale MXFP4 W4A4 | Dual vs. standard | Dual vs. BF16 |
+|---|---:|---:|---:|---:|---:|
+| WikiText-2 PPL ↓ | 7.6099 | 8.4557 | 8.2844 | −2.03% | +8.86% |
+| HellaSwag acc_norm ↑ | 82.63% | 80.39% | 81.16% | +0.77 pp | -1.47 pp |
+| PIQA acc_norm ↑ | 81.99% | 79.92% | 80.03% | +0.11 pp | -1.96 pp |
+| MMLU acc ↑ | 80.77% | 76.55% | 78.54% | +1.99 pp | -2.23 pp |
+| GSM8K strict ↑ | 92.87% | 90.22% | 91.36% | +1.14 pp | -1.52 pp |
+| Equal-weight mean of four accuracies | 84.57% | 81.77% | 82.77% | +1.00 pp | −1.79 pp |
+
+MMLU gained 280 net correct answers, the largest improvement. PIQA gained only two. Differences use unrounded scores. The runs simulate quantization with BF16 computation.
+
+[Paired counts](qwen32_tasks.csv) · [Protocol and other comparisons](W4A4.md#qwen3-32b-task-accuracy)
 
 ## 1. Online quantization
 
@@ -42,3 +57,4 @@ N is the number of weights in the tensor. The [single-layer study](W4A16.md) cov
 
 - **Wan2.2-T2V-A14B** · [W4A16 expert ablations](W4A16.md) and [W4A4 videos](W4A4.md) use two prompts and seed 42. PSNR measures agreement with a matched BF16 video. [Calibration](EARLY.md) also covers seeds 43 and 44.
 - **Qwen3-8B** · [Nine weight and activation combinations](qwen_ppl.csv) on WikiText-2. Task accuracy and native FP4 performance remain unmeasured.
+- **Qwen3-32B** · [Four downstream tasks](W4A4.md#qwen3-32b-task-accuracy) · [Perplexity](qwen32_ppl.csv)
